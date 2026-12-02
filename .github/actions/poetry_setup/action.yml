@@ -59,7 +59,7 @@ runs:
         # Delete and recreate the softlinks pipx expects to have.
         rm /opt/pipx/venvs/poetry/bin/python
         cd /opt/pipx/venvs/poetry/bin
-        ln -s "$(which "python$PYTHON_VERSION")" python
+        ln -s '${{ steps.setup-python.outputs.python-path }}' python
         chmod +x python
         cd /opt/pipx_bin/
         ln -s /opt/pipx/venvs/poetry/bin/poetry poetry
@@ -75,8 +75,14 @@ runs:
       env:
         POETRY_VERSION: ${{ inputs.poetry-version }}
         PYTHON_VERSION: ${{ inputs.python-version }}
+        # The runner's pipx (1.16+) seeds every venv with a shared pip >=26.1 that
+        # cannot run on Python 3.8/3.9; use a release-era pipx with its own
+        # shared libs (seeded through PIP_INDEX_URL) instead.
+        PIPX_SHARED_LIBS: /tmp/pipx-shared
       # Install poetry using the python version installed by setup-python step.
-      run: pipx install "poetry==$POETRY_VERSION" --python '${{ steps.setup-python.outputs.python-path }}' --verbose
+      run: |
+        '${{ steps.setup-python.outputs.python-path }}' -m pip install "pipx==1.4.3"
+        '${{ steps.setup-python.outputs.python-path }}' -m pipx install "poetry==$POETRY_VERSION" --python '${{ steps.setup-python.outputs.python-path }}' --verbose
 
     - name: Restore pip and poetry cached dependencies
       uses: actions/cache@v4

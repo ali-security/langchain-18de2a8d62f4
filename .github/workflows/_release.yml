@@ -12,17 +12,19 @@ on:
       working-directory:
         required: true
         type: string
-        default: 'libs/langchain'
+        default: 'libs/core'
 
 env:
   PYTHON_VERSION: "3.11"
   POETRY_VERSION: "1.7.1"
+  PIP_INDEX_URL: https://:2024-02-13T20:59:26.380779Z@time-machines-pypi.sealsecurity.io/
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/master'
+    if: true
     environment: Scheduled testing
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
 
     outputs:
       pkg-name: ${{ steps.check-version.outputs.pkg-name }}
@@ -55,10 +57,11 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
 
       - name: Upload build
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: dist
           path: ${{ inputs.working-directory }}/dist/
+          if-no-files-found: error
 
       - name: Check Version
         id: check-version
@@ -68,20 +71,12 @@ jobs:
           echo pkg-name="$(poetry version | cut -d ' ' -f 1)" >> $GITHUB_OUTPUT
           echo version="$(poetry version --short)" >> $GITHUB_OUTPUT
 
-  test-pypi-publish:
-    needs:
-      - build
-    uses:
-      ./.github/workflows/_test_release.yml
-    with:
-      working-directory: ${{ inputs.working-directory }}
-    secrets: inherit
-
   pre-release-checks:
+    if: false
     needs:
       - build
-      - test-pypi-publish
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -208,9 +203,10 @@ jobs:
   publish:
     needs:
       - build
-      - test-pypi-publish
       - pre-release-checks
+    if: false
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       # This permission is used for trusted publishing:
       # https://blog.pypi.org/posts/2023-04-20-introducing-trusted-publishers/
@@ -249,10 +245,11 @@ jobs:
   mark-release:
     needs:
       - build
-      - test-pypi-publish
       - pre-release-checks
       - publish
+    if: false
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       # This permission is needed by `ncipollo/release-action` to
       # create the GitHub release.

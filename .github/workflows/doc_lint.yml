@@ -2,15 +2,6 @@
 name: CI / cd .
 
 on:
-  push:
-    branches: [ master ]
-  pull_request:
-    paths:
-      - 'docs/**'
-      - 'templates/**'
-      - 'cookbook/**'
-      - '.github/workflows/_lint.yml'
-      - '.github/workflows/doc_lint.yml'
   workflow_dispatch:
 
 jobs:

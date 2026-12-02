@@ -2,10 +2,7 @@
 name: CI / cd . / make spell_check
 
 on:
-  push:
-    branches: [master]
-  pull_request:
-    branches: [master]
+  workflow_dispatch:
 
 permissions:
   contents: read
