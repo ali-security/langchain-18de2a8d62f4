@@ -635,6 +635,46 @@ def test_fstring_rejects_invalid_identifier_variable_names() -> None:
         assert result.messages[0].content == expected  # type: ignore[attr-defined]
 
 
+def test_fstring_rejects_nested_replacement_field_in_image_url() -> None:
+    with pytest.raises(ValueError, match="Nested replacement fields are not allowed"):
+        ChatPromptTemplate.from_messages(
+            [
+                (
+                    "human",
+                    [
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "{img:{img.__class__.__name__}}"},
+                        }
+                    ],
+                )
+            ],
+        )
+
+
+def test_fstring_rejects_nested_replacement_field_in_messages() -> None:
+    template_str = "{msg:{msg.__class__.__name__}}"
+    with pytest.raises(ValueError, match="Nested replacement fields are not allowed"):
+        ChatPromptTemplate.from_messages([("human", template_str)])
+    with pytest.raises(ValueError, match="Nested replacement fields are not allowed"):
+        ChatPromptTemplate.from_template(template_str)
+    with pytest.raises(ValueError, match="Nested replacement fields are not allowed"):
+        HumanMessagePromptTemplate.from_template([{"text": template_str}])
+    with pytest.raises(ValueError, match="Nested replacement fields are not allowed"):
+        HumanMessagePromptTemplate.from_template([{"image_url": template_str}])
+    with pytest.raises(ValueError, match="Variable names cannot contain attribute"):
+        HumanMessagePromptTemplate.from_template(
+            [
+                {
+                    "image_url": {
+                        "url": "{msg}",
+                        "detail": "{msg.__class__.__name__}",
+                    }
+                }
+            ]
+        )
+
+
 def test_fstring_attribute_access_on_message_objects_is_blocked() -> None:
     """Test that untrusted f-string templates cannot traverse message objects."""
     msg = HumanMessage(content="howdy")

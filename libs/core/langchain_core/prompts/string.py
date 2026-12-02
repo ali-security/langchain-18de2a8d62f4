@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from abc import ABC
 from string import Formatter
-from typing import Any, Callable, Dict, List, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from langchain_core.prompt_values import PromptValue, StringPromptValue
 from langchain_core.prompts.base import BasePromptTemplate
@@ -96,6 +96,53 @@ DEFAULT_VALIDATOR_MAPPING: Dict[str, Callable] = {
 }
 
 
+def _parse_f_string_fields(template: str) -> List[Tuple[str, Optional[str]]]:
+    fields: List[Tuple[str, Optional[str]]] = []
+    for _, field_name, format_spec, _ in Formatter().parse(template):
+        if field_name is not None:
+            fields.append((field_name, format_spec))
+    return fields
+
+
+def validate_f_string_template(template: str) -> List[str]:
+    """Validate an f-string template and return its input variables."""
+    input_variables = set()
+    for var, format_spec in _parse_f_string_fields(template):
+        # Formatter().parse() returns field names with dots/brackets if present
+        # e.g., "obj.attr" or "obj[0]" - we need to block these
+        if "." in var or "[" in var or "]" in var:
+            msg = (
+                f"Invalid variable name {var!r} in f-string template. "
+                f"Variable names cannot contain attribute "
+                f"access (.) or indexing ([])."
+            )
+            raise ValueError(msg)
+
+        # Block variable names that are all digits (e.g., "0", "100")
+        # These are interpreted as positional arguments, not keyword arguments
+        if var.isdigit():
+            msg = (
+                f"Invalid variable name {var!r} in f-string template. "
+                f"Variable names cannot be all digits as they are interpreted "
+                f"as positional arguments."
+            )
+            raise ValueError(msg)
+
+        # Block nested replacement fields in the format specifier, e.g.
+        # "{name:{name.__class__.__name__}}", which would otherwise be
+        # resolved at format time without the checks above.
+        if format_spec and ("{" in format_spec or "}" in format_spec):
+            msg = (
+                "Invalid format specifier in f-string template. "
+                "Nested replacement fields are not allowed."
+            )
+            raise ValueError(msg)
+
+        input_variables.add(var)
+
+    return sorted(input_variables)
+
+
 def check_valid_template(
     template: str, template_format: str, input_variables: List[str]
 ) -> None:
@@ -117,9 +164,10 @@ def check_valid_template(
             f" {list(DEFAULT_FORMATTER_MAPPING)}."
         ) from exc
     if template_format == "f-string":
-        # Reject attribute access, indexing and all-digit variable names
-        # before formatting the template with dummy inputs.
-        get_template_variables(template, template_format)
+        # Reject attribute access, indexing, all-digit variable names and
+        # nested replacement fields before formatting the template with
+        # dummy inputs.
+        validate_f_string_template(template)
     try:
         validator_func(template, input_variables)
     except (KeyError, IndexError) as exc:
@@ -142,39 +190,16 @@ def get_template_variables(template: str, template_format: str) -> List[str]:
     Raises:
         ValueError: If the template format is not supported.
     """
+    input_variables: Union[List[str], Set[str]]
     if template_format == "jinja2":
         # Get the variables for the template
         input_variables = _get_jinja2_variables_from_template(template)
     elif template_format == "f-string":
-        input_variables = {
-            v for _, v, _, _ in Formatter().parse(template) if v is not None
-        }
+        # Blocks attribute access, indexing, all-digit variable names and
+        # nested replacement fields to prevent template injection attacks.
+        input_variables = validate_f_string_template(template)
     else:
         raise ValueError(f"Unsupported template format: {template_format}")
-
-    # For f-strings, block attribute access and indexing syntax
-    # This prevents template injection attacks via accessing dangerous attributes
-    if template_format == "f-string":
-        for var in input_variables:
-            # Formatter().parse() returns field names with dots/brackets if present
-            # e.g., "obj.attr" or "obj[0]" - we need to block these
-            if "." in var or "[" in var or "]" in var:
-                msg = (
-                    f"Invalid variable name {var!r} in f-string template. "
-                    f"Variable names cannot contain attribute "
-                    f"access (.) or indexing ([])."
-                )
-                raise ValueError(msg)
-
-            # Block variable names that are all digits (e.g., "0", "100")
-            # These are interpreted as positional arguments, not keyword arguments
-            if var.isdigit():
-                msg = (
-                    f"Invalid variable name {var!r} in f-string template. "
-                    f"Variable names cannot be all digits as they are interpreted "
-                    f"as positional arguments."
-                )
-                raise ValueError(msg)
 
     return sorted(input_variables)
 

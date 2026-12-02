@@ -6,6 +6,7 @@ import pytest
 from langchain_core.load import dump, loads
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.prompts.image import ImagePromptTemplate
+from langchain_core.pydantic_v1 import ValidationError
 
 
 def test_image_prompt_template_deserializable() -> None:
@@ -17,6 +18,11 @@ def test_image_prompt_template_deserializable() -> None:
             )
         )
     )
+
+
+def test_image_prompt_template_invalid_template_type() -> None:
+    with pytest.raises(ValidationError):
+        ImagePromptTemplate(template=None)
 
 
 def test_image_prompt_template_deserializable_old() -> None:
@@ -212,3 +218,63 @@ def test_image_prompt_template_deserialized_path_not_loaded() -> None:
             prompt.format_messages()
         with pytest.raises(ValueError, match="path"):
             prompt.invoke({})
+
+
+def test_image_prompt_template_rejects_attribute_access_in_template_values() -> None:
+    with pytest.raises(ValueError, match="Variable names cannot contain attribute"):
+        ImagePromptTemplate(
+            input_variables=["image"],
+            template={"url": "https://example.com/{image.__class__.__name__}.png"},
+        )
+    with pytest.raises(ValueError, match="Variable names cannot contain attribute"):
+        ImagePromptTemplate(
+            input_variables=["image"],
+            template={"url": "{image}", "detail": "{image.__class__.__name__}"},
+        )
+
+
+def test_image_prompt_template_rejects_nested_replacement_field() -> None:
+    with pytest.raises(ValueError, match="Nested replacement fields are not allowed"):
+        ImagePromptTemplate(
+            input_variables=["img"],
+            template={"url": "{img:{img.__class__.__name__}}"},
+        )
+
+
+def test_image_prompt_template_deserialization_rejects_attribute_access() -> None:
+    payload = json.dumps(
+        {
+            "lc": 1,
+            "type": "constructor",
+            "id": ["langchain", "prompts", "image", "ImagePromptTemplate"],
+            "kwargs": {
+                "template": {
+                    "url": "https://example.com/{image.__class__.__name__}.png"
+                },
+                "input_variables": ["image"],
+                "template_format": "f-string",
+            },
+        }
+    )
+
+    with pytest.raises(ValueError, match="Variable names cannot contain attribute"):
+        loads(payload)
+
+
+def test_image_prompt_template_deserialization_rejects_nested_replacement_field() -> (
+    None
+):
+    payload = json.dumps(
+        {
+            "lc": 1,
+            "type": "constructor",
+            "id": ["langchain", "prompts", "image", "ImagePromptTemplate"],
+            "kwargs": {
+                "template": {"url": "{img:{img.__class__.__name__}}"},
+                "input_variables": ["img"],
+            },
+        }
+    )
+
+    with pytest.raises(ValueError, match="Nested replacement fields are not allowed"):
+        loads(payload)

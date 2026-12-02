@@ -1,8 +1,9 @@
-from typing import Any, List
+from typing import Any, Dict, List
 
 from langchain_core.prompt_values import ImagePromptValue, ImageURL, PromptValue
 from langchain_core.prompts.base import BasePromptTemplate
-from langchain_core.pydantic_v1 import Field
+from langchain_core.prompts.string import get_template_variables
+from langchain_core.pydantic_v1 import Field, root_validator
 
 
 class ImagePromptTemplate(BasePromptTemplate[ImageURL]):
@@ -23,6 +24,17 @@ class ImagePromptTemplate(BasePromptTemplate[ImageURL]):
                 f" Found: {overlap}"
             )
         super().__init__(**kwargs)
+
+    @root_validator()
+    def validate_template(cls, values: Dict) -> Dict:
+        """Validate template string values after parsing."""
+        template = values.get("template")
+        if isinstance(template, dict):
+            for value in template.values():
+                if isinstance(value, str):
+                    # Template values are formatted as f-strings.
+                    get_template_variables(value, "f-string")
+        return values
 
     @property
     def _prompt_type(self) -> str:

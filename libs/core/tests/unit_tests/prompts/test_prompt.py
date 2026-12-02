@@ -137,6 +137,38 @@ def test_prompt_allows_non_identifier_variable_names() -> None:
         assert prompt.format(**kwargs) == expected
 
 
+def test_prompt_template_blocks_attribute_access() -> None:
+    with pytest.raises(
+        ValueError, match="Variable names cannot contain attribute access"
+    ):
+        PromptTemplate.from_template("{name.__class__}", template_format="f-string")
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{name:{name.__class__.__name__}}",
+        "{name:{name.__init__.__globals__[__builtins__]}}",
+        "{name:>{width}}",
+    ],
+)
+def test_prompt_rejects_nested_replacement_fields(template: str) -> None:
+    """Test f-string templates cannot nest replacement fields in format specs."""
+    match = "Nested replacement fields are not allowed"
+    with pytest.raises(ValueError, match=match):
+        PromptTemplate.from_template(template)
+    with pytest.raises(ValueError, match=match):
+        PromptTemplate(input_variables=["name"], template=template)
+    with pytest.raises(ValueError, match=match):
+        PromptTemplate(
+            input_variables=["name", "width"],
+            template=template,
+            validate_template=True,
+        )
+    with pytest.raises(ValueError, match=match):
+        _ = PromptTemplate.from_template("Say {foo}") + template
+
+
 def test_prompt_from_examples_valid() -> None:
     """Test prompt can be successfully constructed from examples."""
     template = """Test Prompt:
