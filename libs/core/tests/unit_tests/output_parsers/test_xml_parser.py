@@ -1,7 +1,11 @@
 """Test XMLOutputParser"""
+import importlib.util
+from typing import AsyncIterator, Iterable
+from xml.etree.ElementTree import ParseError
+
 import pytest
 
-from langchain_core.output_parsers.xml import XMLOutputParser
+from langchain_core.output_parsers.xml import XMLOutputParser, _StreamingParser
 
 DEF_RESULT_ENCODING = """<?xml version="1.0" encoding="UTF-8"?>
  <foo>
@@ -12,6 +16,24 @@ DEF_RESULT_ENCODING = """<?xml version="1.0" encoding="UTF-8"?>
     <baz>tag</baz>
 </foo>"""
 
+DATA = DEF_RESULT_ENCODING[DEF_RESULT_ENCODING.find("\n") :]
+
+WITH_XML_HEADER = DEF_RESULT_ENCODING
+
+IN_XML_TAGS_WITH_XML_HEADER = f"""
+```xml
+{WITH_XML_HEADER}
+```
+"""
+
+IN_XML_TAGS_WITH_HEADER_AND_TRAILING_JUNK = f"""
+Some random text
+```xml
+{WITH_XML_HEADER}
+```
+More random text
+"""
+
 DEF_RESULT_EXPECTED = {
     "foo": [
         {"bar": [{"baz": None}, {"baz": "slim.shady"}]},
@@ -20,45 +42,149 @@ DEF_RESULT_EXPECTED = {
 }
 
 
-@pytest.mark.parametrize(
-    "result",
-    [
-        DEF_RESULT_ENCODING,
-        DEF_RESULT_ENCODING[DEF_RESULT_ENCODING.find("\n") :],
-        f"""
-```xml
-{DEF_RESULT_ENCODING}
-```
-""",
-        f"""
-Some random text
-```xml
-{DEF_RESULT_ENCODING}
-```
-More random text
-""",
-    ],
-)
-def test_xml_output_parser(result: str) -> None:
-    """Test XMLOutputParser."""
+async def _as_iter(iterable: Iterable[str]) -> AsyncIterator[str]:
+    for item in iterable:
+        yield item
 
-    xml_parser = XMLOutputParser()
 
-    xml_result = xml_parser.parse(result)
-    assert DEF_RESULT_EXPECTED == xml_result
-    assert list(xml_parser.transform(iter(result))) == [
+async def _test_parser(parser: XMLOutputParser, content: str) -> None:
+    """Test parser."""
+    xml_content = parser.parse(content)
+    assert DEF_RESULT_EXPECTED == xml_content
+    assert DEF_RESULT_EXPECTED == (await parser.aparse(content))
+
+    assert list(parser.transform(iter(content))) == [
+        {"foo": [{"bar": [{"baz": None}]}]},
+        {"foo": [{"bar": [{"baz": "slim.shady"}]}]},
+        {"foo": [{"baz": "tag"}]},
+    ]
+
+    chunks = [chunk async for chunk in parser.atransform(_as_iter(content))]
+
+    assert list(chunks) == [
         {"foo": [{"bar": [{"baz": None}]}]},
         {"foo": [{"bar": [{"baz": "slim.shady"}]}]},
         {"foo": [{"baz": "tag"}]},
     ]
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        DATA,  # has no xml header
+        WITH_XML_HEADER,
+        IN_XML_TAGS_WITH_XML_HEADER,
+        IN_XML_TAGS_WITH_HEADER_AND_TRAILING_JUNK,
+    ],
+)
+async def test_xml_output_parser(content: str) -> None:
+    """Test XMLOutputParser."""
+    xml_parser = XMLOutputParser(parser="xml")
+    await _test_parser(xml_parser, content)
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("defusedxml") is None,
+    reason="defusedxml is not installed",
+)
+@pytest.mark.parametrize(
+    "content",
+    [
+        DATA,  # has no xml header
+        WITH_XML_HEADER,
+        IN_XML_TAGS_WITH_XML_HEADER,
+        IN_XML_TAGS_WITH_HEADER_AND_TRAILING_JUNK,
+    ],
+)
+async def test_xml_output_parser_defused(content: str) -> None:
+    """Test XMLOutputParser."""
+    xml_parser = XMLOutputParser(parser="defusedxml")
+    await _test_parser(xml_parser, content)
+
+
 @pytest.mark.parametrize("result", ["foo></foo>", "<foo></foo", "foo></foo", "foofoo"])
 def test_xml_output_parser_fail(result: str) -> None:
     """Test XMLOutputParser where complete output is not in XML format."""
 
-    xml_parser = XMLOutputParser()
+    xml_parser = XMLOutputParser(parser="xml")
 
     with pytest.raises(ValueError) as e:
         xml_parser.parse(result)
     assert "Could not parse output" in str(e)
+
+
+MALICIOUS_XML = """<?xml version="1.0"?>
+<!DOCTYPE lolz [<!ENTITY lol "lol"><!ELEMENT lolz (#PCDATA)>
+ <!ENTITY lol1 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">
+ <!ENTITY lol2 "&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;">
+ <!ENTITY lol3 "&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;">
+ <!ENTITY lol4 "&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;">
+ <!ENTITY lol5 "&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;">
+ <!ENTITY lol6 "&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;">
+ <!ENTITY lol7 "&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;">
+ <!ENTITY lol8 "&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;">
+ <!ENTITY lol9 "&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;">
+]>
+<lolz>&lol9;</lolz>"""
+
+QUADRATIC_BLOWUP_XML = (
+    '<?xml version="1.0"?>\n'
+    '<!DOCTYPE foo [<!ENTITY a "' + "a" * 10000 + '">]>\n'
+    "<foo>" + "&a;" * 10000 + "</foo>"
+)
+
+EXTERNAL_ENTITY_XML = """<?xml version="1.0"?>
+<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+<foo><bar>&xxe;</bar></foo>"""
+
+
+async def tests_billion_laughs_attack() -> None:
+    # Testing with standard XML parser since it's safe to use in
+    # newer versions of Python
+    parser = XMLOutputParser(parser="xml")
+    with pytest.raises(ParseError):
+        parser.parse(MALICIOUS_XML)
+
+    with pytest.raises(ParseError):
+        await parser.aparse(MALICIOUS_XML)
+
+    with pytest.raises(ParseError):
+        # Right now raises undefined entity error
+        list(parser.transform(iter(MALICIOUS_XML)))
+
+    with pytest.raises(ParseError):
+        [chunk async for chunk in parser.atransform(_as_iter(MALICIOUS_XML))]
+
+
+def test_xml_output_parser_defaults_to_defusedxml() -> None:
+    assert XMLOutputParser().parser == "defusedxml"
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("defusedxml") is None,
+    reason="defusedxml is not installed",
+)
+@pytest.mark.parametrize(
+    "malicious_xml",
+    [MALICIOUS_XML, QUADRATIC_BLOWUP_XML, EXTERNAL_ENTITY_XML],
+)
+async def test_xml_entity_attacks_defused(malicious_xml: str) -> None:
+    """The default (defusedxml) parser refuses entity declarations outright."""
+    from defusedxml import EntitiesForbidden  # type: ignore
+
+    parser = XMLOutputParser()
+    with pytest.raises(EntitiesForbidden):
+        parser.parse(malicious_xml)
+
+    with pytest.raises(EntitiesForbidden):
+        await parser.aparse(malicious_xml)
+
+    with pytest.raises(EntitiesForbidden):
+        _StreamingParser("defusedxml").pull_parser.feed(malicious_xml)
+
+    with pytest.raises(ParseError):
+        # The DTD never reaches the parser, so the entity stays undefined
+        list(parser.transform(iter(malicious_xml)))
+
+    with pytest.raises(ParseError):
+        [chunk async for chunk in parser.atransform(_as_iter(malicious_xml))]

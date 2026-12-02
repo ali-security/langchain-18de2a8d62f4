@@ -57,6 +57,7 @@ syrupy = "^4.0.2"
 pytest-watcher = "^0.3.4"
 pytest-asyncio = "^0.21.1"
 grandalf = "^0.8"
+defusedxml = "^0.7.1"
 
 
 [tool.poetry.group.test_integration]
