@@ -96,6 +96,38 @@ def test_prompt_missing_input_variables() -> None:
     ).input_variables == ["foo"]
 
 
+@pytest.mark.parametrize("validate_template", [False, True])
+def test_few_shot_rejects_attribute_access_and_indexing(
+    validate_template: bool,
+) -> None:
+    """Test prefix/suffix f-string templates cannot use attribute access."""
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        FewShotPromptTemplate(
+            input_variables=["msg"],
+            suffix="{msg.__class__.__name__}",
+            examples=[],
+            example_prompt=EXAMPLE_PROMPT,
+            validate_template=validate_template,
+        )
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        FewShotPromptTemplate(
+            input_variables=["msg"],
+            prefix="{msg[0]}",
+            suffix="{msg}",
+            examples=[],
+            example_prompt=EXAMPLE_PROMPT,
+            validate_template=validate_template,
+        )
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        FewShotPromptTemplate(
+            input_variables=["msg"],
+            suffix="{msg} {0}",
+            examples=[],
+            example_prompt=EXAMPLE_PROMPT,
+            validate_template=validate_template,
+        )
+
+
 def test_few_shot_functionality() -> None:
     """Test that few shot works with examples."""
     prefix = "This is a test about {content}."

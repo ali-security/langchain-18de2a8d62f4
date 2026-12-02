@@ -5,6 +5,7 @@ from unittest import mock
 import pytest
 
 from langchain_core.prompts.prompt import PromptTemplate
+from langchain_core.prompts.string import check_valid_template, get_template_variables
 from langchain_core.tracers.run_collector import RunCollectorCallbackHandler
 
 
@@ -84,6 +85,56 @@ def test_prompt_wrong_input_variables() -> None:
     assert PromptTemplate(
         input_variables=input_variables, template=template
     ).input_variables == ["foo"]
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{msg.__class__}",
+        "{msg.__class__.__name__}",
+        "{msg.__init__.__globals__[__builtins__]}",
+        "{msg[0]}",
+        "{0}",
+        "{100}",
+    ],
+)
+def test_prompt_rejects_attribute_access_and_indexing(template: str) -> None:
+    """Test f-string templates cannot use attribute access, indexing or digits."""
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        PromptTemplate.from_template(template)
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        PromptTemplate(input_variables=["msg"], template=template)
+    # Validating against explicit input variables must not bypass the check.
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        PromptTemplate(
+            input_variables=["msg"], template=template, validate_template=True
+        )
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        _ = PromptTemplate.from_template("Say {foo}") + template
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        get_template_variables(template, "f-string")
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        check_valid_template(template, "f-string", ["msg"])
+
+
+def test_prompt_allows_non_identifier_variable_names() -> None:
+    """Test field names Python's Formatter accepts as keywords still work."""
+    for template, kwargs, expected in [
+        ("User: {user-name}", {"user-name": "Bob"}, "User: Bob"),
+        ("Value: {2fast}", {"2fast": "Charlie"}, "Value: Charlie"),
+        ("Data: {my var}", {"my var": "Dave"}, "Data: Dave"),
+        (
+            "Escaped: {{msg.__class__}} {msg}",
+            {"msg": "hi"},
+            "Escaped: {msg.__class__} hi",
+        ),
+    ]:
+        prompt = PromptTemplate.from_template(template)
+        assert prompt.format(**kwargs) == expected
+        prompt = PromptTemplate(
+            input_variables=list(kwargs), template=template, validate_template=True
+        )
+        assert prompt.format(**kwargs) == expected
 
 
 def test_prompt_from_examples_valid() -> None:

@@ -116,6 +116,10 @@ def check_valid_template(
             f"Invalid template format {template_format!r}, should be one of"
             f" {list(DEFAULT_FORMATTER_MAPPING)}."
         ) from exc
+    if template_format == "f-string":
+        # Reject attribute access, indexing and all-digit variable names
+        # before formatting the template with dummy inputs.
+        get_template_variables(template, template_format)
     try:
         validator_func(template, input_variables)
     except (KeyError, IndexError) as exc:
@@ -147,6 +151,30 @@ def get_template_variables(template: str, template_format: str) -> List[str]:
         }
     else:
         raise ValueError(f"Unsupported template format: {template_format}")
+
+    # For f-strings, block attribute access and indexing syntax
+    # This prevents template injection attacks via accessing dangerous attributes
+    if template_format == "f-string":
+        for var in input_variables:
+            # Formatter().parse() returns field names with dots/brackets if present
+            # e.g., "obj.attr" or "obj[0]" - we need to block these
+            if "." in var or "[" in var or "]" in var:
+                msg = (
+                    f"Invalid variable name {var!r} in f-string template. "
+                    f"Variable names cannot contain attribute "
+                    f"access (.) or indexing ([])."
+                )
+                raise ValueError(msg)
+
+            # Block variable names that are all digits (e.g., "0", "100")
+            # These are interpreted as positional arguments, not keyword arguments
+            if var.isdigit():
+                msg = (
+                    f"Invalid variable name {var!r} in f-string template. "
+                    f"Variable names cannot be all digits as they are interpreted "
+                    f"as positional arguments."
+                )
+                raise ValueError(msg)
 
     return sorted(input_variables)
 

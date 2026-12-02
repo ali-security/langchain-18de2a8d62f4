@@ -573,3 +573,100 @@ def test_chat_prompt_message_placeholder_partial() -> None:
     assert prompt.format_messages() == []
     prompt = prompt.partial(history=[("system", "foo")])
     assert prompt.format_messages() == [SystemMessage(content="foo")]
+
+
+def test_fstring_rejects_invalid_identifier_variable_names() -> None:
+    """Test that f-string templates block attribute access, indexing.
+
+    This validation prevents template injection attacks by blocking:
+    - Attribute access like {msg.__class__}
+    - Indexing like {msg[0]}
+    - All-digit variable names like {0} or {100} (interpreted as positional args)
+
+    While allowing any other field names that Python's Formatter accepts.
+    """
+    # Test that attribute access and indexing are blocked (security issue)
+    invalid_templates = [
+        "{msg.__class__}",  # Attribute access with dunder
+        "{msg.__class__.__name__}",  # Multiple dunders
+        "{msg.content}",  # Attribute access
+        "{msg[0]}",  # Item access
+        "{0}",  # All-digit variable name (positional argument)
+        "{100}",  # All-digit variable name (positional argument)
+        "{42}",  # All-digit variable name (positional argument)
+    ]
+
+    for template_str in invalid_templates:
+        with pytest.raises(ValueError, match="Invalid variable name") as exc_info:
+            ChatPromptTemplate.from_messages(
+                [("human", template_str)],
+            )
+
+        error_msg = str(exc_info.value)
+        assert "Invalid variable name" in error_msg
+        # Check for any of the expected error message parts
+        assert (
+            "attribute access" in error_msg
+            or "indexing" in error_msg
+            or "positional arguments" in error_msg
+        )
+
+    # Valid templates - Python's Formatter accepts non-identifier field names
+    valid_templates = [
+        (
+            "Hello {name} and {user_id}",
+            {"name": "Alice", "user_id": "123"},
+            "Hello Alice and 123",
+        ),
+        ("User: {user-name}", {"user-name": "Bob"}, "User: Bob"),  # Hyphen allowed
+        (
+            "Value: {2fast}",
+            {"2fast": "Charlie"},
+            "Value: Charlie",
+        ),  # Starts with digit allowed
+        ("Data: {my var}", {"my var": "Dave"}, "Data: Dave"),  # Space allowed
+    ]
+
+    for template_str, kwargs, expected in valid_templates:
+        template = ChatPromptTemplate.from_messages(
+            [("human", template_str)],
+        )
+        result = template.invoke(kwargs)
+        assert result.messages[0].content == expected  # type: ignore[attr-defined]
+
+
+def test_fstring_attribute_access_on_message_objects_is_blocked() -> None:
+    """Test that untrusted f-string templates cannot traverse message objects."""
+    msg = HumanMessage(content="howdy")
+
+    # Every way of building a chat prompt from a template string rejects
+    # attribute traversal before the template can ever be formatted.
+    template_str = "{msg.__class__.__name__}"
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        ChatPromptTemplate.from_messages([("human", template_str)])
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        ChatPromptTemplate.from_messages([template_str])
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        ChatPromptTemplate.from_messages([(HumanMessagePromptTemplate, template_str)])
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        ChatPromptTemplate.from_template(template_str)
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        HumanMessagePromptTemplate.from_template(template_str)
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        HumanMessagePromptTemplate.from_template([{"text": "{msg.content}"}])
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        HumanMessagePromptTemplate.from_template([{"image_url": "{msg.__class__}"}])
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        HumanMessagePromptTemplate.from_template(
+            [{"image_url": {"url": "{msg.__class__.__name__}"}}]
+        )
+    # Indexing into globals reachable from a message object is rejected too.
+    with pytest.raises(ValueError, match="Invalid variable name"):
+        ChatPromptTemplate.from_messages(
+            [("human", "{msg.__init__.__globals__[__builtins__]}")]
+        )
+
+    # Simple variable lookups keep working with message objects as values.
+    prompt = ChatPromptTemplate.from_messages([("human", "{msg}")])
+    result = prompt.invoke({"msg": msg})
+    assert result.messages[0].content == str(msg)  # type: ignore[attr-defined]
