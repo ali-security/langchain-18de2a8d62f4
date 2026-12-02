@@ -1,3 +1,4 @@
+import tempfile
 from pathlib import Path
 from typing import Any, List, Union
 
@@ -26,6 +27,7 @@ from langchain_core.prompts.chat import (
     SystemMessagePromptTemplate,
     _convert_to_message,
 )
+from langchain_core.prompts.image import ImagePromptTemplate
 
 
 def create_messages() -> List[BaseMessagePromptTemplate]:
@@ -495,6 +497,50 @@ def test_chat_tmpl_from_messages_multipart_image() -> None:
         ),
     ]
     assert messages == expected
+
+
+async def test_chat_tmpl_from_messages_multipart_formatting_with_path() -> None:
+    """Verify that we cannot pass `path` for an image as a variable."""
+    in_mem = "base64mem"
+    in_file_data = "base64file01"
+
+    with tempfile.NamedTemporaryFile(delete=True, suffix=".jpg") as temp_file:
+        temp_file.write(in_file_data.encode("utf-8"))
+        temp_file.flush()
+
+        template = ChatPromptTemplate.from_messages(
+            [
+                ("system", "You are an AI assistant named {name}."),
+                HumanMessagePromptTemplate(
+                    prompt=[
+                        PromptTemplate.from_template("What's in this image?"),
+                        ImagePromptTemplate(
+                            input_variables=["in_mem"],
+                            template={"url": "data:image/jpeg;base64,{in_mem}"},
+                        ),
+                        ImagePromptTemplate(
+                            input_variables=["file_path"],
+                            template={"path": "{file_path}"},
+                        ),
+                    ]
+                ),
+            ]
+        )
+        with pytest.raises(ValueError):
+            template.format_messages(
+                name="R2D2",
+                in_mem=in_mem,
+                file_path=temp_file.name,
+            )
+
+        with pytest.raises(ValueError):
+            await template.ainvoke(
+                {
+                    "name": "R2D2",
+                    "in_mem": in_mem,
+                    "file_path": temp_file.name,
+                }
+            )
 
 
 def test_messages_placeholder() -> None:
