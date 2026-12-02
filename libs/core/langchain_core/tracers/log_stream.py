@@ -442,7 +442,7 @@ def _get_standardized_inputs(
             "standardized schema for streaming events."
         )
 
-    inputs = load(run.inputs, allowed_objects="all", secrets_from_env=False)
+    inputs = load(run.inputs, allowed_objects="messages", secrets_from_env=False)
 
     if run.run_type in {"retriever", "llm", "chat_model"}:
         return inputs
@@ -474,7 +474,10 @@ def _get_standardized_outputs(
     Returns:
         An output if returned, otherwise a None
     """
-    outputs = load(run.outputs, allowed_objects="all", secrets_from_env=False)
+    # Runnables in this version emit `dumpd()`-ed outputs (e.g. prompt values,
+    # documents) that must be revived here, so the outputs use the core
+    # allowlist rather than the broader "all" (partner integrations).
+    outputs = load(run.outputs, allowed_objects="core", secrets_from_env=False)
     if schema_format == "original":
         # Return the old schema, without standardizing anything
         return outputs

@@ -422,7 +422,7 @@ class RunnableWithMessageHistory(RunnableBindingBase):
         hist = config["configurable"]["message_history"]
 
         # Get the input messages
-        inputs = load(run.inputs, allowed_objects="all", secrets_from_env=False)
+        inputs = load(run.inputs, allowed_objects="messages", secrets_from_env=False)
         input_val = inputs[self.input_messages_key or "input"]
         input_messages = self._get_input_messages(input_val)
 
@@ -433,7 +433,9 @@ class RunnableWithMessageHistory(RunnableBindingBase):
             input_messages = input_messages[len(historic_messages) :]
 
         # Get the output messages
-        output_val = load(run.outputs, allowed_objects="all", secrets_from_env=False)
+        output_val = load(
+            run.outputs, allowed_objects="messages", secrets_from_env=False
+        )
         output_messages = self._get_output_messages(output_val)
 
         for m in input_messages + output_messages:

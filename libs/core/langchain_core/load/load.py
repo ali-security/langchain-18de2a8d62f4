@@ -17,6 +17,9 @@ The `allowed_objects` parameter controls which classes can be deserialized:
 
 - **`'core'` (default)**: Allow classes defined in the serialization mappings for
     langchain_core.
+- **`'messages'`**: Allow chat-message classes only (e.g. `AIMessage`,
+    `HumanMessage`). Use this for untrusted input that should only contain chat
+    messages.
 - **`'all'`**: Allow classes defined in the serialization mappings. This
     includes core LangChain types (messages, prompts, documents, etc.) and trusted
     partner integrations. See `langchain_core.load.mapping` for the full list.
@@ -99,13 +102,34 @@ ALL_SERIALIZABLE_MAPPINGS = {
     **_OG_SERIALIZABLE_MAPPING,
 }
 
+# Message classes admitted by `allowed_objects='messages'`. The abstract base
+# types (BaseMessage / BaseMessageChunk) are intentionally excluded. In this
+# version ChatMessage / FunctionMessage (and their chunks) are still first-class
+# message types (e.g. function-calling results), so they are admitted as well.
+_MESSAGES_ALLOWED_CLASS_NAMES = frozenset(
+    {
+        "AIMessage",
+        "AIMessageChunk",
+        "HumanMessage",
+        "HumanMessageChunk",
+        "SystemMessage",
+        "SystemMessageChunk",
+        "ToolMessage",
+        "ToolMessageChunk",
+        "ChatMessage",
+        "ChatMessageChunk",
+        "FunctionMessage",
+        "FunctionMessageChunk",
+    }
+)
+
 # Cache for the default allowed class paths computed from mappings
-# Maps mode ("all" or "core") to the cached set of paths
+# Maps mode ("all", "core", or "messages") to the cached set of paths
 _default_class_paths_cache: Dict[str, Set[Tuple[str, ...]]] = {}
 
 
 def _get_default_allowed_class_paths(
-    allowed_object_mode: Literal["all", "core"],
+    allowed_object_mode: Literal["all", "core", "messages"],
 ) -> Set[Tuple[str, ...]]:
     """Get the default allowed class paths from the serialization mappings.
 
@@ -113,7 +137,7 @@ def _get_default_allowed_class_paths(
     by default. Both the legacy paths (keys) and current paths (values) are included.
 
     Args:
-        allowed_object_mode: either `'all'` or `'core'`.
+        allowed_object_mode: either `'all'`, `'core'`, or `'messages'`.
 
     Returns:
         Set of class path tuples that are allowed by default.
@@ -124,6 +148,11 @@ def _get_default_allowed_class_paths(
     allowed_paths: Set[Tuple[str, ...]] = set()
     for key, value in ALL_SERIALIZABLE_MAPPINGS.items():
         if allowed_object_mode == "core" and value[0] != "langchain_core":
+            continue
+        if allowed_object_mode == "messages" and (
+            value[0] != "langchain_core"
+            or value[-1] not in _MESSAGES_ALLOWED_CLASS_NAMES
+        ):
             continue
         allowed_paths.add(key)
         allowed_paths.add(value)
@@ -248,7 +277,7 @@ class Reviver:
         secrets_from_env: bool = True,
         *,
         allowed_objects: Union[
-            Iterable[AllowedObject], Literal["all", "core"]
+            Iterable[AllowedObject], Literal["all", "core", "messages"]
         ] = "core",
         init_validator: Optional[InitValidator] = default_init_validator,
     ) -> None:
@@ -267,6 +296,8 @@ class Reviver:
 
                 - `'core'` (default): Allow classes defined in the serialization
                     mappings for `langchain_core`.
+                - `'messages'`: Allow chat-message classes only (e.g.
+                    `AIMessage`, `HumanMessage`). Safe for untrusted input.
                 - `'all'`: Allow classes defined in the serialization mappings.
                 - Explicit list of classes: Only those specific classes are allowed.
             init_validator: Optional callable to validate kwargs before instantiation.
@@ -287,12 +318,16 @@ class Reviver:
             else DEFAULT_NAMESPACES
         )
         # Compute allowed class paths:
-        # - "all" / "core" -> use default paths from mappings
+        # - "all" / "core" / "messages" -> use default paths from mappings
         # - Explicit list -> compute from those classes
         self.allowed_class_paths: Set[Tuple[str, ...]]
-        if isinstance(allowed_objects, str) and allowed_objects in ("all", "core"):
+        if isinstance(allowed_objects, str) and allowed_objects in (
+            "all",
+            "core",
+            "messages",
+        ):
             self.allowed_class_paths = _get_default_allowed_class_paths(
-                cast(Literal["all", "core"], allowed_objects)
+                cast(Literal["all", "core", "messages"], allowed_objects)
             ).copy()
         else:
             self.allowed_class_paths = _compute_allowed_class_paths(
@@ -398,7 +433,9 @@ def loads(
     secrets_map: Optional[Dict[str, str]] = None,
     valid_namespaces: Optional[List[str]] = None,
     secrets_from_env: bool = True,
-    allowed_objects: Union[Iterable[AllowedObject], Literal["all", "core"]] = "core",
+    allowed_objects: Union[
+        Iterable[AllowedObject], Literal["all", "core", "messages"]
+    ] = "core",
     init_validator: Optional[InitValidator] = default_init_validator,
 ) -> Any:
     """Revive a LangChain class from a JSON string.
@@ -422,6 +459,8 @@ def loads(
 
             - `'core'` (default): Allow classes defined in the serialization mappings
                 for langchain_core.
+            - `'messages'`: Allow chat-message classes only. Safe for untrusted
+                input.
             - `'all'`: Allow classes defined in the serialization mappings.
 
                 This includes core LangChain types (messages, prompts, documents, etc.)
@@ -462,7 +501,9 @@ def load(
     secrets_map: Optional[Dict[str, str]] = None,
     valid_namespaces: Optional[List[str]] = None,
     secrets_from_env: bool = True,
-    allowed_objects: Union[Iterable[AllowedObject], Literal["all", "core"]] = "core",
+    allowed_objects: Union[
+        Iterable[AllowedObject], Literal["all", "core", "messages"]
+    ] = "core",
     init_validator: Optional[InitValidator] = default_init_validator,
 ) -> Any:
     """Revive a LangChain class from a JSON object. Use this if you already
@@ -486,6 +527,8 @@ def load(
 
             - `'core'` (default): Allow classes defined in the serialization mappings
                 for langchain_core.
+            - `'messages'`: Allow chat-message classes only. Safe for untrusted
+                input.
             - `'all'`: Allow classes defined in the serialization mappings.
 
                 This includes core LangChain types (messages, prompts, documents, etc.)

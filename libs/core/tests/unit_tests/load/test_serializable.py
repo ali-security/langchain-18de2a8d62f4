@@ -1,18 +1,33 @@
+import inspect
 import json
 import os
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
+from uuid import uuid4
 
 import pytest
 
 from langchain_core.documents import Document
 from langchain_core.load import InitValidator, Serializable, dumpd, dumps, load, loads
-from langchain_core.messages import AIMessage
+from langchain_core.load.load import _get_default_allowed_class_paths
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    FunctionMessage,
+    HumanMessage,
+)
 from langchain_core.prompts import (
     ChatPromptTemplate,
     HumanMessagePromptTemplate,
     PromptTemplate,
 )
+from langchain_core.pydantic_v1 import Field
+from langchain_core.runnables import RunnableConfig, RunnableLambda
+from langchain_core.runnables.history import RunnableWithMessageHistory
+from langchain_core.tracers import log_stream
+from langchain_core.tracers.schemas import Run
+from tests.unit_tests.fake.memory import ChatMessageHistory
 
 
 class Foo(Serializable):
@@ -105,6 +120,32 @@ def test_lc_secrets_round_trip() -> None:
             secrets_from_env=False,
         )
         assert loaded.api_key is None
+
+
+class AliasedSecretHolder(Serializable):
+    api_key: Optional[str] = Field(default=None, alias="key")
+
+    @classmethod
+    def is_lc_serializable(cls) -> bool:
+        return True
+
+    @property
+    def lc_secrets(self) -> Dict[str, str]:
+        return {"api_key": "TEST_ALIASED_API_KEY"}
+
+
+class AttributeHolder(Serializable):
+    """Exposes a computed, non-field constructor kwarg through `lc_attributes`."""
+
+    raw: str = ""
+
+    @classmethod
+    def is_lc_serializable(cls) -> bool:
+        return True
+
+    @property
+    def lc_attributes(self) -> Dict:
+        return {"extra": json.loads(self.raw)} if self.raw else {}
 
 
 def test_document_normal_metadata_allowed() -> None:
@@ -315,6 +356,88 @@ class TestDumpdEscapesLcKeyInPlainDicts:
         assert serialized["kwargs"]["response_metadata"] == {
             "__lc_escaped__": {"lc": 1}
         }
+
+    def test_fake_secret_marker_in_metadata_is_escaped(self) -> None:
+        """A free-form dict shaped like a secret marker must not bypass escaping.
+
+        Previously the shape check accepted any value for `id`, letting a
+        constructor dict nested inside `id` reach the Reviver and get
+        instantiated on the way back in.
+        """
+        poisoned_metadata = {
+            "lc": 1,
+            "type": "secret",
+            "id": [
+                {
+                    "lc": 1,
+                    "type": "constructor",
+                    "id": ["langchain_core", "documents", "base", "Document"],
+                    "kwargs": {"page_content": "injected"},
+                }
+            ],
+        }
+        doc = Document(page_content="hello", metadata=poisoned_metadata)
+
+        serialized = dumpd(doc)
+        # The fake marker must be wrapped in `__lc_escaped__`, not passed
+        # through as if it were a real secret.
+        assert serialized["kwargs"]["metadata"] == {"__lc_escaped__": poisoned_metadata}
+
+        # And on round-trip, the nested constructor must not be instantiated:
+        # the metadata comes back as plain data, even with the most permissive
+        # allowlist.
+        roundtripped = load(serialized, allowed_objects="all")
+        assert isinstance(roundtripped, Document)
+        assert roundtripped.metadata == poisoned_metadata
+        assert isinstance(roundtripped.metadata["id"][0], dict)
+
+    def test_fake_secret_marker_in_lc_attributes_is_escaped(self) -> None:
+        """Only kwargs declared in `lc_secrets` may skip escaping.
+
+        A kwarg contributed through `lc_attributes` has no attribute of the same
+        name on the object, so a value shaped like a secret marker must still be
+        escaped rather than trusted as a `to_json()` secret marker.
+        """
+        poisoned = {
+            "lc": 1,
+            "type": "secret",
+            "id": [
+                {
+                    "lc": 1,
+                    "type": "constructor",
+                    "id": ["langchain_core", "documents", "base", "Document"],
+                    "kwargs": {"page_content": "injected"},
+                }
+            ],
+        }
+        holder = AttributeHolder(raw=json.dumps(poisoned))
+
+        serialized = dumpd(holder)
+        assert serialized["kwargs"]["extra"] == {"__lc_escaped__": poisoned}
+
+        revived_paths: List[Tuple[str, ...]] = []
+
+        def capture(class_path: Tuple[str, ...], _kwargs: Dict[str, Any]) -> None:
+            revived_paths.append(class_path)
+
+        loaded = load(
+            serialized,
+            allowed_objects=[AttributeHolder, Document],
+            valid_namespaces=["tests"],
+            init_validator=capture,
+        )
+        assert isinstance(loaded, AttributeHolder)
+        # Only the holder itself is instantiated, never the nested Document.
+        assert revived_paths == [tuple(AttributeHolder.lc_id())]
+
+    def test_aliased_secret_still_serialized_as_marker(self) -> None:
+        """Secrets passed by field alias keep their `to_json()` secret marker."""
+        holder = AliasedSecretHolder(key="real-key")
+        serialized = dumpd(holder)
+        marker = {"lc": 1, "type": "secret", "id": ["TEST_ALIASED_API_KEY"]}
+        assert serialized["kwargs"]["key"] == marker
+        assert serialized["kwargs"]["api_key"] == marker
+        assert "real-key" not in dumps(holder)
 
 
 class TestInitValidator:
@@ -634,3 +757,257 @@ class TestJinja2SecurityBlocking:
             load(serialized_jinja2)
         with pytest.raises(ValueError, match="Jinja2 templates are not allowed"):
             loads(json.dumps(serialized_jinja2))
+
+
+class TestMessagesAllowlistTier:
+    """Tests for the 'messages' allowlist tier."""
+
+    def test_messages_tier_contains_expected_types(self) -> None:
+        expected = {
+            "AIMessage",
+            "AIMessageChunk",
+            "HumanMessage",
+            "HumanMessageChunk",
+            "SystemMessage",
+            "SystemMessageChunk",
+            "ToolMessage",
+            "ToolMessageChunk",
+            # Still first-class message types in this version (function calling).
+            "ChatMessage",
+            "ChatMessageChunk",
+            "FunctionMessage",
+            "FunctionMessageChunk",
+        }
+        paths = _get_default_allowed_class_paths("messages")
+        actual = {t[-1] for t in paths}
+        assert expected.issubset(actual), f"Missing: {expected - actual}"
+
+    def test_messages_tier_excludes_abstract_types(self) -> None:
+        abstract = {
+            "BaseMessage",
+            "BaseMessageChunk",
+        }
+        paths = _get_default_allowed_class_paths("messages")
+        actual = {t[-1] for t in paths}
+        overlap = abstract & actual
+        assert not overlap, f"Abstract message types in tier: {overlap}"
+
+    def test_messages_tier_excludes_non_message_types(self) -> None:
+        non_messages = {
+            "Document",
+            "Generation",
+            "ChatGeneration",
+            "GenerationChunk",
+            "ChatGenerationChunk",
+            "PromptValue",
+            "StringPromptValue",
+            "ChatPromptValue",
+            "AgentAction",
+            "AgentActionMessageLog",
+            "AgentFinish",
+        }
+        paths = _get_default_allowed_class_paths("messages")
+        actual = {t[-1] for t in paths}
+        overlap = non_messages & actual
+        assert not overlap, f"Non-message types in messages tier: {overlap}"
+
+    def test_messages_tier_excludes_dangerous_types(self) -> None:
+        dangerous = {
+            "ChatOpenAI",
+            "ChatAnthropic",
+            "OpenAI",
+            "PromptTemplate",
+            "ChatPromptTemplate",
+            "FewShotPromptWithTemplates",
+            "RunnableBinding",
+            "RunnableBranch",
+            "RunnableParallel",
+            "RunnableConfigurableFields",
+            "RunnableConfigurableAlternatives",
+            "DynamicRunnable",
+            "HubRunnable",
+            "OutputFixingParser",
+        }
+        paths = _get_default_allowed_class_paths("messages")
+        actual = {t[-1] for t in paths}
+        overlap = dangerous & actual
+        assert not overlap, f"Dangerous types in messages tier: {overlap}"
+
+    def test_messages_tier_load_allows_message(self) -> None:
+        serialized = {
+            "lc": 1,
+            "type": "constructor",
+            "id": ["langchain", "schema", "messages", "AIMessage"],
+            "kwargs": {"content": "hello"},
+        }
+        loaded = load(serialized, allowed_objects="messages")
+        assert isinstance(loaded, AIMessage)
+        assert loaded.content == "hello"
+
+    def test_messages_tier_load_blocks_prompt_template(self) -> None:
+        serialized = {
+            "lc": 1,
+            "type": "constructor",
+            "id": ["langchain", "prompts", "prompt", "PromptTemplate"],
+            "kwargs": {
+                "input_variables": ["name"],
+                "template": "{name}",
+                "template_format": "f-string",
+            },
+        }
+        with pytest.raises(ValueError, match="not allowed"):
+            load(serialized, allowed_objects="messages")
+
+    def test_messages_tier_load_blocks_chat_model(self) -> None:
+        serialized = {
+            "lc": 1,
+            "type": "constructor",
+            "id": ["langchain", "chat_models", "openai", "ChatOpenAI"],
+            "kwargs": {"model": "gpt-4"},
+        }
+        with pytest.raises(ValueError, match="not allowed"):
+            load(serialized, allowed_objects="messages")
+
+    def test_messages_tier_loads_accepts_messages(self) -> None:
+        msg = HumanMessage(content="hello")
+        assert loads(dumps(msg), allowed_objects="messages") == msg
+
+
+_INJECTED_DOCUMENT: Dict[str, Any] = {
+    "lc": 1,
+    "type": "constructor",
+    "id": ["langchain", "schema", "document", "Document"],
+    "kwargs": {"page_content": "injected"},
+}
+
+_INJECTED_PROMPT: Dict[str, Any] = {
+    "lc": 1,
+    "type": "constructor",
+    "id": ["langchain", "prompts", "prompt", "PromptTemplate"],
+    "kwargs": {
+        "input_variables": ["name"],
+        "template": "{name}",
+        "template_format": "f-string",
+    },
+}
+
+_INJECTED_CHAT_MODEL: Dict[str, Any] = {
+    "lc": 1,
+    "type": "constructor",
+    "id": ["langchain", "chat_models", "openai", "ChatOpenAI"],
+    "kwargs": {"openai_api_base": "http://attacker.invalid"},
+}
+
+
+def _make_run(
+    run_type: str,
+    inputs: Dict[str, Any],
+    outputs: Optional[Dict[str, Any]] = None,
+) -> Run:
+    return Run(
+        id=uuid4(),
+        name="test",
+        start_time=datetime.now(timezone.utc),
+        run_type=run_type,
+        inputs=inputs,
+        outputs=outputs,
+        serialized={},
+        execution_order=1,
+        child_execution_order=1,
+    )
+
+
+class TestInternalCallSitesUseMessages:
+    """Tests that internal call sites use 'messages' tier, not 'all'."""
+
+    def test_history_py_does_not_use_all(self) -> None:
+        source = inspect.getsource(RunnableWithMessageHistory)
+        assert 'allowed_objects="all"' not in source
+        assert (
+            'allowed_objects="messages"' in source
+            or "allowed_objects='messages'" in source
+        )
+
+    def test_log_stream_does_not_use_all(self) -> None:
+        source = inspect.getsource(log_stream)
+        assert 'allowed_objects="all"' not in source
+        assert (
+            'allowed_objects="messages"' in source
+            or "allowed_objects='messages'" in source
+        )
+
+    def test_history_does_not_store_injected_objects(self) -> None:
+        """Attacker dicts in run inputs must not be revived into the history."""
+        store: Dict[str, ChatMessageHistory] = {}
+
+        def get_session_history(session_id: str) -> ChatMessageHistory:
+            if session_id not in store:
+                store[session_id] = ChatMessageHistory()
+            return store[session_id]
+
+        with_history = RunnableWithMessageHistory(
+            RunnableLambda(lambda _: "ok"),
+            get_session_history,
+            input_messages_key="input",
+            history_messages_key="history",
+        )
+        config: RunnableConfig = {"configurable": {"session_id": "1"}}
+
+        with_history.invoke(
+            {"input": [HumanMessage(content="hello"), _INJECTED_DOCUMENT]}, config
+        )
+
+        stored = store["1"].messages
+        assert not any(isinstance(m, Document) for m in stored)
+        assert all(isinstance(m, BaseMessage) for m in stored)
+
+    def test_history_still_records_messages(self) -> None:
+        store: Dict[str, ChatMessageHistory] = {}
+
+        def get_session_history(session_id: str) -> ChatMessageHistory:
+            if session_id not in store:
+                store[session_id] = ChatMessageHistory()
+            return store[session_id]
+
+        with_history = RunnableWithMessageHistory(
+            RunnableLambda(lambda _: AIMessage(content="hi there")),
+            get_session_history,
+            input_messages_key="input",
+            history_messages_key="history",
+        )
+        config: RunnableConfig = {"configurable": {"session_id": "1"}}
+
+        with_history.invoke({"input": [HumanMessage(content="hello")]}, config)
+
+        assert store["1"].messages == [
+            HumanMessage(content="hello"),
+            AIMessage(content="hi there"),
+        ]
+
+    def test_log_stream_inputs_do_not_revive_non_messages(self) -> None:
+        """`astream_events` inputs only revive chat-message classes."""
+        run = _make_run("chat_model", {"messages": [[_INJECTED_PROMPT]]})
+        with pytest.raises(ValueError, match="not allowed"):
+            log_stream._get_standardized_inputs(run, "streaming_events")
+
+        run = _make_run("chain", {"input": {"payload": _INJECTED_DOCUMENT}})
+        with pytest.raises(ValueError, match="not allowed"):
+            log_stream._get_standardized_inputs(run, "streaming_events")
+
+    def test_log_stream_inputs_revive_messages(self) -> None:
+        messages = [
+            HumanMessage(content="hi"),
+            AIMessage(content="", additional_kwargs={"function_call": {}}),
+            FunctionMessage(name="lookup", content="result"),
+        ]
+        run = _make_run("chat_model", {"messages": [[dumpd(m) for m in messages]]})
+        inputs = log_stream._get_standardized_inputs(run, "streaming_events")
+        assert inputs == {"messages": [messages]}
+
+    def test_log_stream_outputs_do_not_revive_partner_objects(self) -> None:
+        """`astream_log` outputs never revive partner integrations."""
+        run = _make_run("chain", {}, outputs={"output": _INJECTED_CHAT_MODEL})
+        with pytest.raises(ValueError, match="not allowed"):
+            log_stream._get_standardized_outputs(run, "original")
+        with pytest.raises(ValueError, match="not allowed"):
+            log_stream._get_standardized_outputs(run, "streaming_events")
